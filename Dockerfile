@@ -381,6 +381,9 @@ COPY apps/ apps/
 RUN node apps/desktop/scripts/build-webapp.mjs
 
 FROM python_deps AS runtime
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends --only-upgrade apt libapt-pkg7.0 && \
+    rm -rf /var/lib/apt/lists/*
 # Standalone TypeScript linting is a runtime feature; Vite/esbuild are not.
 COPY --from=frontend_build /opt/products/typescript /opt/hermes/node_modules/typescript
 RUN mkdir -p /opt/hermes/node_modules/.bin && \
