@@ -375,3 +375,32 @@ def test_unreadable_ledger_keeps_external_drain_busy(monkeypatch):
         assert runner._active_work_count() > 0
     finally:
         runner._exit_external_drain()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_api_handler_cannot_ack_idle_while_worker_runs(monkeypatch):
+    import threading
+    from gateway.platforms.api_server_runs import _submit_api_worker
+    from hermes_cli import backend_retirement
+
+    monkeypatch.setattr(backend_retirement, "retirement", backend_retirement.RetirementFence())
+    runner, _ = _drain_runner()
+    started, release, finished = (threading.Event() for _ in range(3))
+    def worker():
+        started.set()
+        try:
+            assert release.wait(10)
+        finally:
+            finished.set()
+    handler = _submit_api_worker(asyncio.get_running_loop(), worker)
+    assert await asyncio.to_thread(started.wait, 5)
+    handler.cancel()
+    runner._external_drain_owner = "detached-worker-owner"
+    runner._enter_external_drain()
+    try:
+        assert runner._external_drain_status_fields()["knowledge_drain_owner"] is None
+        assert runner._active_work_count() > 0
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+        runner._exit_external_drain()

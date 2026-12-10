@@ -215,8 +215,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
         )
 
     def _external_drain_work_count(self) -> int:
+        from gateway.platforms.api_server_runs import api_worker_live_count
+        # Cancelled handlers can leave an executor thread running a turn.
+        api = max(api_worker_live_count(), self._api_server_hook("active_agent_work_count"))
         return (self._running_agent_count() + managed_turn_count(self)
-                + self._running_cron_job_count() + self._api_server_hook("active_agent_work_count")
+                + self._running_cron_job_count() + api
                 + self._active_deferred_agent_worker_count())
 
     @staticmethod
