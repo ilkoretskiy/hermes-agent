@@ -59,7 +59,22 @@ def _submit_api_worker(loop, fn):
     with _API_WORKER_LOCK:
         _API_WORKER_LIVE += 1
 
+    queued = True
+
+    def release_if_queued():
+        nonlocal queued
+        global _API_WORKER_LIVE
+        with _API_WORKER_LOCK:
+            if queued:
+                queued = False
+                _API_WORKER_LIVE -= 1
+
     def _counted():
+        nonlocal queued
+        with _API_WORKER_LOCK:
+            if not queued:
+                return  # cancelled before the worker entered the turn
+            queued = False
         try:
             return fn()
         finally:
@@ -68,11 +83,19 @@ def _submit_api_worker(loop, fn):
                 _API_WORKER_LIVE -= 1
 
     try:
-        return loop.run_in_executor(None, _counted)
+        future = loop.run_in_executor(None, _counted)
     except BaseException:
-        with _API_WORKER_LOCK:
-            _API_WORKER_LIVE -= 1
+        release_if_queued()
         raise
+    # A future cancelled in the executor queue never enters the worker's finally.
+    def on_done(done):
+        if done.cancelled():
+            release_if_queued()
+
+    future.add_done_callback(on_done)
+    return future
+
+
 _ROOM_RETENTION_REQUEST_KEY = (
     RequestKey("hermes.room_run_retention_until", float) if RequestKey is not None
     else "hermes.room_run_retention_until")
