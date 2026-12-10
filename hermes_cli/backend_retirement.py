@@ -9,6 +9,7 @@ import logging
 import secrets
 import threading
 import time
+import weakref
 
 
 class RetirementFence:
@@ -25,16 +26,34 @@ class RetirementFence:
         self._token = None
         self._committed = False
         self._expires_at = 0.0
+        self._gateway_hold = None
         self._now = time.monotonic
 
     def _expire(self):
         if self._token is not None and not self._committed and self._now() >= self._expires_at:
             self._token = None
 
+    def hold_for_gateway(self, runner):
+        """Freeze admission only after previously admitted handoffs finish."""
+        with self._lock:
+            if self._active:
+                return False
+            self._gateway_hold = weakref.ref(runner)
+            return True
+
+    def held_for_gateway(self, runner):
+        with self._lock:
+            return self._gateway_hold is not None and self._gateway_hold() is runner
+
+    def release_gateway(self, runner):
+        with self._lock:
+            if self._gateway_hold and self._gateway_hold() is runner:
+                self._gateway_hold = None
+
     def acquire(self):
         with self._lock:
             self._expire()
-            if self._preparing or self._token is not None:
+            if self._preparing or self._token is not None or (self._gateway_hold is not None and self._gateway_hold() is not None):
                 return False
             self._active += 1
             return True

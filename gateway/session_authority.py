@@ -219,7 +219,8 @@ class SessionAuthority:
         """``queue_only``: the caller only COMMITS a queued row (never claims or runs it). A restart's
         after-turn wait accepts those (#139041): the row is durable FIFO input the next owner runs
         exactly once, while this owner's claim path stays refused."""
-        if self.retiring:
+        from hermes_cli.backend_retirement import retirement
+        if self.retiring or retirement.held_for_gateway(self.runner):
             raise RuntimeStoreError('runtime_draining')
         if self.runner._draining:
             from gateway.drain_control import restart_wait_open
@@ -1183,7 +1184,17 @@ class SessionAuthority:
         from gateway.session_managed_worker import ManagedExecutionUnknown
         live = self.sessions[ref.session_id]
         while True:
-            claimed = await self._claim_with_retry(ref, live)
+            # The durable queue outlives an external maintenance window. Wait
+            # before claiming it, without discarding it or running it early.
+            from hermes_cli.backend_retirement import retirement
+            with retirement.work() as admitted:
+                if admitted:
+                    claimed = await self._claim_with_retry(ref, live)
+            if not admitted:
+                if self._drain_stopping(ref, live):
+                    return
+                await asyncio.sleep(0.25)
+                continue
             if claimed is None:
                 return
             row, first = claimed

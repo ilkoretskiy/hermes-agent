@@ -9,6 +9,8 @@ def test_passed_gate_tick_and_queued_job_remain_busy_until_real_worker_exit(tmp_
     from cron import jobs, scheduler
     from hermes_cli import backend_retirement
 
+    from tests.gateway.restart_test_helpers import make_restart_runner
+    gateway, _ = make_restart_runner()
     fence = backend_retirement.RetirementFence()
     monkeypatch.setattr(backend_retirement, "retirement", fence)
     script = tmp_path / "job.py"
@@ -38,6 +40,8 @@ def test_passed_gate_tick_and_queued_job_remain_busy_until_real_worker_exit(tmp_
         tick = ticker.submit(scheduler.tick, verbose=False, sync=False, can_dispatch=lambda: gate_calls.append(True) or True)
         try:
             assert reached.wait(10)
+            gateway._external_drain_active = True
+            assert gateway._active_work_count() > 0
             assert gate_calls
             assert not scheduler.get_running_job_ids()
             assert fence.prepare() == {"ok": False, "idle": False}
@@ -45,11 +49,16 @@ def test_passed_gate_tick_and_queued_job_remain_busy_until_real_worker_exit(tmp_
             assert tick.result(10) == 1
             assert running.wait(10)
             assert job["id"] in scheduler.get_running_job_ids()
+            assert gateway._active_work_count() > 0
             assert fence.prepare() == {"ok": False, "idle": False}
         finally:
             release_tick.set()
             release_job.set()
     assert not scheduler.get_running_job_ids()
+    assert gateway._active_work_count() == 0
+    assert scheduler.tick(verbose=False, sync=False) == 0
+    assert not scheduler.try_register_running_job("late-external-drain")
+    gateway._exit_external_drain()
     token = fence.prepare()["token"]
     assert scheduler.tick(verbose=False, sync=False) == 0
     assert scheduler.try_register_running_job("manual-late") is False

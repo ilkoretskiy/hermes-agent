@@ -255,6 +255,13 @@ class GatewayRuntimeAPI:
         self.app, self.runner, self.web_app = app, runner, web_app
 
     async def __call__(self, scope, receive, send):
+        if scope['type'] == 'http' and scope.get('method') not in {'GET', 'HEAD', 'OPTIONS'}:
+            from hermes_cli.backend_retirement import retirement
+            with retirement.work() as admitted:
+                if not admitted:
+                    from starlette.responses import JSONResponse
+                    return await JSONResponse({'error': 'runtime_draining'}, status_code=503)(scope, receive, send)
+                return await self._serve(scope, receive, send)
         if scope['type'] != 'websocket' or scope.get('path') != '/api/ws':
             return await self._serve(scope, receive, send)
         started = accepted = False
