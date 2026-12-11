@@ -192,6 +192,20 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
     # Active-work accounting
     def _active_work_count(self) -> int:
         """All agent work the gateway must expose and drain as one total."""
+        if getattr(self, "_external_drain_active", False) is True:
+            from hermes_cli.backend_retirement import retirement
+            try:
+                # Let existing turns complete their own child handoffs. Once apparently
+                # idle, freeze admission and read again to catch a just-handed-off job.
+                active = self._external_drain_work_count()
+                if active:
+                    return active
+                if not retirement.hold_for_gateway(self):
+                    return max(1, retirement.active_count())
+                return self._external_drain_work_count()
+            except Exception:
+                logger.warning("External drain cannot verify the active work count", exc_info=True)
+                return 1
         return (
             self._running_agent_count()
             + managed_turn_count(self)
@@ -199,6 +213,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
             + self._active_api_run_count()
             + self._active_deferred_agent_worker_count()
         )
+
+    def _external_drain_work_count(self) -> int:
+        from gateway.platforms.api_server_runs import api_worker_live_count
+        # Cancelled handlers can leave an executor thread running a turn.
+        api = max(api_worker_live_count(), self._api_server_hook("active_agent_work_count"))
+        return (self._running_agent_count() + managed_turn_count(self)
+                + self._running_cron_job_count() + api
+                + self._active_deferred_agent_worker_count())
 
     @staticmethod
     def _running_cron_job_count() -> int:
@@ -719,6 +741,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
         """Cancel external drain: re-accept new turns. Idempotent; never resurrects a stopping gateway."""
         if not self._external_drain_active:
             return
+        from hermes_cli.backend_retirement import retirement
+        self._external_drain_owner = None
+        retirement.release_gateway(self)
         self._external_drain_active = False
         if self._draining or not self._running:
             logger.info(
@@ -734,12 +759,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
 
     async def _drain_control_watcher(self, interval: float = 1.0) -> None:
         """Poll ``.drain_request.json`` at 1s: present -> enter drain, absent -> exit; a stale epoch = absent."""
-        from gateway.drain_control import drain_requested
+        from gateway.drain_control import read_active_drain_request
         while self._running:
             try:
                 # Off-thread: a synchronous marker read at 1s cadence can stall 30s+ under host I/O
                 # pressure and take every platform heartbeat down.
-                if await asyncio.to_thread(drain_requested):
+                marker = await asyncio.to_thread(read_active_drain_request)
+                if marker is not None:
+                    self._external_drain_owner = marker.get("principal")
                     self._enter_external_drain()
                     # API and cron work live outside messaging's _running_agents map; refresh the
                     # aggregate while an external caller polls this reversible drain state.

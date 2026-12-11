@@ -434,3 +434,30 @@ async def test_default_executor_worker_is_seen_by_the_close_guard():
         f"SessionDB was closed/checkpointed while the detached hygiene worker was still alive: {events}"
     )
     assert gw._active_deferred_agent_worker_count() == 0, "finished worker left registered"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_api_request_releases_its_worker_reservation():
+    from concurrent.futures import ThreadPoolExecutor
+    from gateway.platforms import api_server_runs as api_runs
+
+    started, release, called = (threading.Event() for _ in range(3))
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        loop.set_default_executor(pool)
+        def occupy_only_worker():
+            started.set()
+            assert release.wait(5)
+        blocker = loop.run_in_executor(None, occupy_only_worker)
+        try:
+            assert started.wait(2)
+            future = api_runs._submit_api_worker(loop, called.set)
+            assert api_runs.api_worker_live_count() == 1
+            future.cancel()
+            await asyncio.sleep(0)
+            assert future.cancelled()
+            assert api_runs.api_worker_live_count() == 0
+        finally:
+            release.set()
+            await blocker
+    assert not called.is_set()

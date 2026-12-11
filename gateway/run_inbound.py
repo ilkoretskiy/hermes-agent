@@ -1240,6 +1240,13 @@ class GatewayInboundMixin(GatewayInboundHooksMixin, GatewayInboundTranscriptionM
         return False, None
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
+        from hermes_cli.backend_retirement import retirement
+        with retirement.work() as admitted:
+            if not admitted:
+                return t("gateway.busy.draining_maintenance")
+            return await GatewayInboundMixin._handle_admitted_message(self, event)
+
+    async def _handle_admitted_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent
         interrupt → get/create session → build context → run agent → return response."""
         from gateway.run import _AGENT_PENDING_SENTINEL

@@ -27,6 +27,8 @@ from utils import atomic_json_write
 
 _log = logging.getLogger(__name__)
 
+SHARED_KNOWLEDGE_DRAIN_SAFE = True
+
 # ``drain_reason`` a graceful restart publishes for its after-turn wait (#139041). The owner still
 # runs its in-flight turns, so a client may attach to answer a parked approval/clarify; new input is
 # committed queued for the next owner and never claimed here. ``stop()`` withdraws it.
@@ -169,7 +171,7 @@ def _marker_is_expired(body: dict[str, Any]) -> bool:
     return True
 
 
-def _active_drain_body(home: Optional[Path]) -> Optional[dict[str, Any]]:
+def read_active_drain_request(home: Optional[Path] = None) -> Optional[dict[str, Any]]:
     """Marker body if present AND not stale (definite epoch mismatch or expired), else None."""
     body = read_drain_request(home=home)
     if body is None:
@@ -192,7 +194,7 @@ def drain_requested(*, home: Optional[Path] = None) -> bool:
     are lenient (see :func:`_marker_epoch_is_stale` / :func:`_marker_is_expired`): a legacy/corrupt marker
     with no epoch and no timestamp, or an environment without ``/proc``, still reads as drain-active.
     """
-    return _active_drain_body(home) is not None
+    return read_active_drain_request(home) is not None
 
 
 def drain_notification_suppressed(*, home: Optional[Path] = None) -> bool:
@@ -207,7 +209,7 @@ def drain_notification_suppressed(*, home: Optional[Path] = None) -> bool:
     here just as it is for drain state (NS-570): we must never let an orphaned marker's flag silence a
     *fresh* gateway's legitimate shutdown broadcast.
     """
-    body = _active_drain_body(home)
+    body = read_active_drain_request(home)
     return bool(body and body.get("suppress_notification"))
 
 

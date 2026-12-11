@@ -1196,12 +1196,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def active_agent_work_count(self) -> int:
         """All live agent work: pending admissions + in-flight turns + live /v1/runs tasks
         (task-based, since ``_active_run_agents`` has a queued-before-agent gap)."""
-        try:
-            return (int(getattr(self, "_pending_agent_requests", 0))
-                    + int(self._inflight_agent_runs)
-                    + sum(not task.done() for task in self._active_run_tasks.values()))
-        except Exception:
-            return 0
+        return (int(getattr(self, "_pending_agent_requests", 0))
+                + int(self._inflight_agent_runs)
+                + sum(not task.done() for task in self._active_run_tasks.values()))
 
     def interrupt_active_runs(self, reason: str) -> int:
         """Interrupt every adapter-owned agent during shutdown (they are not in
@@ -1236,7 +1233,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             runner = _gateway_runner_ref()
             return bool(runner) and runner_is_draining(runner)
         except Exception:
-            return False
+            logger.warning("Cannot verify gateway admission state", exc_info=True)
+            return True
 
     def _draining_response(self) -> Optional[web.Response]:
         """Return a retryable response while the gateway drains existing work."""

@@ -315,3 +315,92 @@ class TestNewTurnGate:
         assert result is not None
         assert "draining" in result.lower()
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy_profile,other", [("analytics", "light"), ("light", "analytics")])
+async def test_gateway_freezes_both_profile_ingresses_after_last_inbound_handoff(tmp_path, monkeypatch, busy_profile, other):
+    from hermes_cli import backend_retirement
+    fence = backend_retirement.RetirementFence()
+    monkeypatch.setattr(backend_retirement, "retirement", fence)
+    runner, _ = _drain_runner()
+    entered, release = asyncio.Event(), asyncio.Event()
+    seen = []
+
+    import hermes_constants
+    for name in (busy_profile, other):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: tmp_path / name)
+    handlers = {name: runner._make_profile_message_handler(name) for name in (busy_profile, other)}
+    def event():
+        return MessageEvent(text="fixture", source=make_restart_source())
+    async def admitted(self, event):
+        profile = hermes_constants.get_hermes_home().name
+        seen.append(profile)
+        entered.set()
+        await release.wait()
+        return profile
+
+    from gateway.run_inbound import GatewayInboundMixin
+    monkeypatch.setattr(GatewayInboundMixin, "_handle_admitted_message", admitted)
+    active = asyncio.create_task(handlers[busy_profile](event()))
+    await entered.wait()
+    runner._external_drain_owner = "fixture-owner"
+    runner._enter_external_drain()
+    try:
+        assert runner._external_drain_status_fields()["knowledge_drain_owner"] is None
+        assert runner._active_work_count() > 0
+        release.set()
+        assert await active == busy_profile
+        assert runner._active_work_count() == 0
+        assert runner._external_drain_status_fields()["knowledge_drain_owner"] == "fixture-owner"
+        assert "draining" in (await handlers[other](event())).lower()
+        assert seen == [busy_profile]
+    finally:
+        release.set()
+        runner._exit_external_drain()
+    assert runner._external_drain_status_fields()["knowledge_drain_owner"] is None
+    assert await handlers[other](event()) == other
+
+
+def test_unreadable_ledger_keeps_external_drain_busy(monkeypatch):
+    from hermes_cli import backend_retirement
+    monkeypatch.setattr(backend_retirement, "retirement", backend_retirement.RetirementFence())
+    runner, _ = _drain_runner()
+    def unreadable():
+        raise RuntimeError("fixture")
+    monkeypatch.setattr(runner, "_running_cron_job_count", unreadable)
+    runner._enter_external_drain()
+    try:
+        assert runner._active_work_count() > 0
+    finally:
+        runner._exit_external_drain()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_api_handler_cannot_ack_idle_while_worker_runs(monkeypatch):
+    import threading
+    from gateway.platforms.api_server_runs import _submit_api_worker
+    from hermes_cli import backend_retirement
+
+    monkeypatch.setattr(backend_retirement, "retirement", backend_retirement.RetirementFence())
+    runner, _ = _drain_runner()
+    started, release, finished = (threading.Event() for _ in range(3))
+    def worker():
+        started.set()
+        try:
+            assert release.wait(10)
+        finally:
+            finished.set()
+    handler = _submit_api_worker(asyncio.get_running_loop(), worker)
+    assert await asyncio.to_thread(started.wait, 5)
+    handler.cancel()
+    runner._external_drain_owner = "detached-worker-owner"
+    runner._enter_external_drain()
+    try:
+        assert runner._external_drain_status_fields()["knowledge_drain_owner"] is None
+        assert runner._active_work_count() > 0
+    finally:
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 5)
+        runner._exit_external_drain()

@@ -885,6 +885,13 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to send busy-ack: %s", e)
 
     async def _handle_active_session_busy_message(self, event: MessageEvent, session_key: str) -> bool:
+        from hermes_cli.backend_retirement import retirement
+        with retirement.work() as admitted:
+            if not admitted:
+                return True  # do not enqueue new work on the drained owner
+            return await GatewayBusySessionMixin._handle_admitted_busy_message(self, event, session_key)
+
+    async def _handle_admitted_busy_message(self, event: MessageEvent, session_key: str) -> bool:
         # Gateway wakes have no external user identity. Admit them before auth/drain/approval
         # handling, without merging their text into an already queued human message.
         if event.internal and event.allow_gateway_control:

@@ -235,6 +235,16 @@ class AuthorityConnection:
         return handlers
 
     async def dispatch(self, request):
+        from hermes_cli.backend_retirement import retirement
+        if request.get("method") and "worker:adopt" not in self.actor.capabilities:
+            with retirement.work() as admitted:
+                if not admitted:
+                    return {"jsonrpc": "2.0", "id": request.get("id"), "error": {
+                        "code": 4001, "message": "runtime_draining", "data": {"reason": "runtime_draining"}}}
+                return await self._dispatch_admitted(request)
+        return await self._dispatch_admitted(request)
+
+    async def _dispatch_admitted(self, request):
         from gateway.session_server_requests import is_response_frame
         if is_response_frame(request):
             # A viewer answering one of the owner's server→client requests (the sudo prompt): a
